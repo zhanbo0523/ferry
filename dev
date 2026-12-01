@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Start Ferry in local development mode (Go API + Vite) and open the browser.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
+
+GO_URL="http://127.0.0.1:8787"
+WEB_URL="http://127.0.0.1:5173"
+
+started=()
+
+cleanup() {
+  local pid
+  for pid in "${started[@]-}"; do
+    if kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
+}
+trap cleanup EXIT INT TERM
+
+ready() {
+  local url="$1"
+  curl -sf -o /dev/null --connect-timeout 1 "$url" 2>/dev/null
+}
+
+wait_for() {
+  local url="$1"
+  local tries="${2:-80}"
+  local i
+  for i in $(seq 1 "$tries"); do
+    if ready "$url"; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
+port_in_use() {
+  lsof -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
+}
+
+if ! command -v go >/dev/null 2>&1; then
+  echo "未找到 Go，请先安装后再运行 ./dev" >&2
+  exit 1
+fi
+
+if ! ready "$GO_URL/api/session"; then
+  if port_in_use 8787; then
+    echo "端口 8787 已被占用，且当前不是可用的 Ferry 服务。" >&2
+    exit 1
+  fi
+  echo "正在启动 Go 服务： $GO_URL"
+  go run ./cmd/ferry &
+  started+=($!)
+  if ! wait_for "$GO_URL/api/session"; then
+    echo "Go 服务启动失败，请查看上方日志。" >&2
+    exit 1
+  fi
+else
+  echo "已检测到 Go 服务：$GO_URL"
+fi
+
+open_url="$GO_URL"
+if command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
+  if ! ready "$WEB_URL"; then
+    if port_in_use 5173; then
+      echo "端口 5173 已被占用，改为主机页面 $GO_URL" >&2
+    else
+      if [ ! -d "$ROOT/web/node_modules" ]; then
+        echo "正在安装前端依赖…"
+        if ! npm install --prefix "$ROOT/web"; then
+          echo "默认 npm 源安装失败，改用官方源重试。"
+          npm install --prefix "$ROOT/web" --registry=https://registry.npmjs.org
+        fi
+      fi
+      echo "正在启动 Vite：$WEB_URL"
+      (cd "$ROOT/web" && npm run dev) &
+      started+=($!)
+      if wait_for "$WEB_URL"; then
+        open_url="$WEB_URL"
+      else
+        echo "Vite 启动超时，改为主机页面 $GO_URL" >&2
+      fi
+    fi
+  else
+    echo "已检测到 Vite：$WEB_URL"
+    open_url="$WEB_URL"
+  fi
+else
+  echo "未找到 Node/npm，直接打开已嵌入前端的本机页面。"
+fi
+
+echo "正在打开浏览器：$open_url"
+open "$open_url"
+
+if [ "${#started[@]}" -gt 0 ]; then
+  echo "开发服务运行中。关闭此窗口或按 Ctrl+C 即可停止。"
+  wait "${started[@]}"
+fi

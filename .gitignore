@@ -1,0 +1,19 @@
+# frontend
+web/node_modules/
+web/dist/
+
+# compiled binary
+/ferry
+/ferry.exe
+
+# sqlite (should live in the user config dir)
+*.db
+*.db-wal
+*.db-shm
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
